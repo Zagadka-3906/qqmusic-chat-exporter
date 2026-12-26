@@ -255,6 +255,42 @@ class PrivacyTests(unittest.TestCase):
             self.cli()
         self.assert_private_logs()
 
+    def test_resolve_session_meta_fallback_when_all_recent_from_self(self):
+        auth, _ = app.parse_har(self.har)
+        self_msg = {
+            "id": "fixture-self-1", "time": 1700000100, "msg_type": 0,
+            "from_user": {"uin": ACCOUNT, "nick": "self"},
+            "meta_data": {"content": "hello"},
+        }
+        payload = {
+            "req": {"code": 0, "data": {
+                "session": {"session_id": SESSION},
+                "messages": [self_msg],
+            }}
+        }
+        target = {"session_id": "", "peer_uin": "", "peer_enc_uin": "enc-peer"}
+        with patch.object(app, "open_request", return_value=io.BytesIO(json.dumps(payload).encode())):
+            info = app.resolve_session_meta(auth, target)
+        self.assertEqual(info["session_id"], SESSION)
+        self.assertEqual(info["peer_uin"], PEER)
+
+    def test_html_modern_features_and_grouping_preserve_csp(self):
+        m1 = message(1, content="第一条")
+        m2 = message(2, content="第二条")
+        m3 = {
+            "id": "fixture-sys", "time": 1700000010, "msg_type": 0,
+            "from_user": {"uin": ""}, "tips": "系统提示", "meta_data": {},
+        }
+        self.export([m1, m2, m3], download_images=False)
+        page = (self.out / "chat_history.html").read_text(encoding="utf-8")
+        self.assertIn("Content-Security-Policy", page)
+        self.assertIn("prefers-color-scheme: dark", page)
+        self.assertIn("themeBtn", page)
+        self.assertIn("lbPrev", page)
+        self.assertIn("msg-row peer grouped", page)
+        self.assertNotIn("href=", page)
+        self.assertNotIn('<img src="https:', page)
+
 
 if __name__ == "__main__":
     unittest.main()

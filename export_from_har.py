@@ -251,6 +251,14 @@ def resolve_session_meta(auth, target):
     peer_nick = ""
     my_uin = auth["my_uin"]
 
+    # 优先从 session 元数据中兜底提取对方 UIN
+    if not peer_uin:
+        for field in ("session_user_uin", "to_uin", "peer_uin", "user_uin"):
+            val = str(sess.get(field) or "").strip()
+            if val and val != my_uin:
+                peer_uin = val
+                break
+
     # 从消息发送者里推导对方的数字 UIN 和昵称
     for m in msgs:
         fu = m.get("from_user") or {}
@@ -260,6 +268,14 @@ def resolve_session_meta(auth, target):
             peer_enc_uin = peer_enc_uin or str(fu.get("encrypt_uin") or "").strip()
             peer_nick = peer_nick or str(fu.get("nick") or "").strip()
             break
+
+    # 若最近消息全是自己发送，尝试从 session_id (my_uin_peer_uin) 拆分兜底
+    if not peer_uin and session_id and "_" in session_id:
+        left, right = session_id.split("_", 1)
+        if left == my_uin and right and right != my_uin:
+            peer_uin = right
+        elif right == my_uin and left and left != my_uin:
+            peer_uin = left
 
     if not session_id and my_uin and peer_uin:
         session_id = f"{my_uin}_{peer_uin}"
@@ -624,37 +640,57 @@ def export_all(raw_messages, my_uin, session_info, output_dir, download_images=T
 
     bubbles = []
     prev_ts = 0
+    prev_role = ""
     for r in records:
-        if r["time"] and (r["time"] - prev_ts > 300 or prev_ts == 0):
+        show_divider = bool(r["time"] and (r["time"] - prev_ts > 300 or prev_ts == 0))
+        if show_divider:
             bubbles.append(
                 f'<div class="time-divider" data-date="{r["date"]}"><span>{html.escape(r["time_str"])}</span></div>'
             )
-        prev_ts = r["time"] or prev_ts
 
         role = r["sender_role"]
-        av_src = avatar_local.get(role, "")
-        av_html = (
-            f'<img class="avatar" src="{html.escape(av_src)}" alt="">'
-            if av_src
-            else f'<div class="avatar placeholder">{"我" if role == "me" else "友"}</div>'
+        is_grouped = (
+            not show_divider
+            and role in ("me", "peer")
+            and role == prev_role
+            and bool(r["time"] and prev_ts and 0 <= r["time"] - prev_ts <= 120)
         )
+        prev_ts = r["time"] or prev_ts
+        prev_role = role
+
+        av_src = avatar_local.get(role, "")
+        if is_grouped:
+            av_html = '<div class="avatar spacer" aria-hidden="true"></div>'
+        elif av_src:
+            av_html = f'<img class="avatar" src="{html.escape(av_src)}" alt="">'
+        else:
+            av_html = f'<div class="avatar placeholder">{"我" if role == "me" else "友"}</div>'
+
+        short_time = r["time_str"][11:] if len(r["time_str"]) >= 19 else r["time_str"]
+        bubble_extra_cls = ""
 
         if r["type"] == "image":
             img_src = r["image_local"]
-            body = (
-                f'<img class="chat-img" src="{html.escape(img_src)}" loading="lazy" '
-                f'onclick="openLightbox(this.src)" alt="图片">'
-                if img_src else '<span class="missing">[图片未下载]</span>'
-            )
+            if img_src:
+                bubble_extra_cls = " img-bubble"
+                body = (
+                    f'<img class="chat-img" src="{html.escape(img_src)}" loading="lazy" '
+                    f'data-time="{html.escape(r["time_str"])}" alt="图片">'
+                )
+            else:
+                bubble_extra_cls = " missing-bubble"
+                body = '<span class="missing">[图片未下载]</span>'
             search_txt = "[图片]"
         elif r["type"] == "card":
+            bubble_extra_cls = " card-bubble"
             cover = (
-                f'<img class="card-cover" src="{html.escape(r["image_local"])}" loading="lazy">'
+                f'<img class="card-cover" src="{html.escape(r["image_local"])}" loading="lazy" alt="">'
                 if r["image_local"]
-                else ""
+                else '<div class="card-cover card-cover-empty" aria-hidden="true">♪</div>'
             )
             body = (
                 f'<div class="card-link">{cover}<div class="card-info">'
+                f'<div class="card-tag">分享卡片</div>'
                 f'<div class="card-title">{html.escape(r["title"] or "分享内容")}</div>'
                 f'<div class="card-desc">{html.escape(r["text"])}</div>'
                 "</div></div>"
@@ -664,16 +700,29 @@ def export_all(raw_messages, my_uin, session_info, output_dir, download_images=T
             body = f'<div class="text">{html.escape(r["text"]).replace(chr(10), "<br>")}</div>'
             search_txt = r["text"].lower()
 
-        bubbles.append(
-            f'<div class="msg-row {role}" data-type="{r["type"]}" data-date="{r["date"]}" data-text="{html.escape(search_txt)}">'
-            f'  {av_html if role == "peer" else ""}'
-            f'  <div class="msg-main">'
-            f'    <div class="sender">{html.escape(r["sender_name"])} <span class="ts">{html.escape(r["time_str"])}</span></div>'
-            f'    <div class="bubble">{body}</div>'
-            f"  </div>"
-            f'  {av_html if role == "me" else ""}'
-            f"</div>"
-        )
+        row_cls = f"msg-row {role}" + (" grouped" if is_grouped else "")
+        if role == "system":
+            bubbles.append(
+                f'<div class="{row_cls}" data-type="{r["type"]}" data-date="{r["date"]}" data-text="{html.escape(search_txt)}">'
+                f'  <div class="bubble" title="{html.escape(r["time_str"])}">{body}</div>'
+                "</div>"
+            )
+        else:
+            sender_html = (
+                ""
+                if is_grouped
+                else f'<div class="sender">{html.escape(r["sender_name"])} <span class="ts" title="{html.escape(r["time_str"])}">{html.escape(short_time)}</span></div>'
+            )
+            bubbles.append(
+                f'<div class="{row_cls}" data-type="{r["type"]}" data-date="{r["date"]}" data-text="{html.escape(search_txt)}">'
+                f'  {av_html if role == "peer" else ""}'
+                f'  <div class="msg-main">'
+                f'    {sender_html}'
+                f'    <div class="bubble{bubble_extra_cls}" title="{html.escape(r["time_str"])}">{body}</div>'
+                f"  </div>"
+                f'  {av_html if role == "me" else ""}'
+                "</div>"
+            )
 
     time_range = f"{records[0]['time_str']} 至 {records[-1]['time_str']}" if records else ""
     html_doc = f"""<!DOCTYPE html>
@@ -685,88 +734,409 @@ def export_all(raw_messages, my_uin, session_info, output_dir, download_images=T
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>QQ 音乐聊天记录</title>
 <style>
+  :root {{
+    color-scheme: light dark;
+    --bg: #f4f6f8;
+    --surface: rgba(255, 255, 255, 0.88);
+    --surface-solid: #ffffff;
+    --border: rgba(15, 23, 42, 0.08);
+    --text: #182230;
+    --text-muted: #667085;
+    --text-subtle: #98a2b3;
+    --peer-bg: #ffffff;
+    --peer-border: rgba(15, 23, 42, 0.07);
+    --me-bg: #d3f6df;
+    --me-text: #103322;
+    --me-border: rgba(23, 185, 120, 0.22);
+    --card-bg: #ffffff;
+    --card-border: rgba(15, 23, 42, 0.09);
+    --system-bg: rgba(15, 23, 42, 0.06);
+    --divider-bg: rgba(15, 23, 42, 0.06);
+    --accent: #17b978;
+    --accent-soft: rgba(23, 185, 120, 0.14);
+    --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+    --shadow-md: 0 6px 20px rgba(15, 23, 42, 0.08);
+    --control-bg: #ffffff;
+  }}
+  @media (prefers-color-scheme: dark) {{
+    :root:not([data-theme="light"]) {{
+      --bg: #0f1419;
+      --surface: rgba(22, 27, 34, 0.88);
+      --surface-solid: #161b22;
+      --border: rgba(240, 246, 252, 0.1);
+      --text: #e6edf3;
+      --text-muted: #9198a1;
+      --text-subtle: #6e7681;
+      --peer-bg: #1c232d;
+      --peer-border: rgba(240, 246, 252, 0.08);
+      --me-bg: #144333;
+      --me-text: #dff8eb;
+      --me-border: rgba(34, 197, 134, 0.28);
+      --card-bg: #1c232d;
+      --card-border: rgba(240, 246, 252, 0.1);
+      --system-bg: rgba(240, 246, 252, 0.08);
+      --divider-bg: rgba(240, 246, 252, 0.08);
+      --accent: #22c586;
+      --accent-soft: rgba(34, 197, 134, 0.18);
+      --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
+      --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.36);
+      --control-bg: #1c232d;
+    }}
+  }}
+  :root[data-theme="dark"] {{
+    --bg: #0f1419;
+    --surface: rgba(22, 27, 34, 0.88);
+    --surface-solid: #161b22;
+    --border: rgba(240, 246, 252, 0.1);
+    --text: #e6edf3;
+    --text-muted: #9198a1;
+    --text-subtle: #6e7681;
+    --peer-bg: #1c232d;
+    --peer-border: rgba(240, 246, 252, 0.08);
+    --me-bg: #144333;
+    --me-text: #dff8eb;
+    --me-border: rgba(34, 197, 134, 0.28);
+    --card-bg: #1c232d;
+    --card-border: rgba(240, 246, 252, 0.1);
+    --system-bg: rgba(240, 246, 252, 0.08);
+    --divider-bg: rgba(240, 246, 252, 0.08);
+    --accent: #22c586;
+    --accent-soft: rgba(34, 197, 134, 0.18);
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
+    --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.36);
+    --control-bg: #1c232d;
+  }}
   * {{ box-sizing: border-box; }}
-  body {{ margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; background: #ededed; color: #222; }}
-  header {{ position: sticky; top: 0; z-index: 20; background: #fff; border-bottom: 1px solid #e5e7eb; padding: 12px 20px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; box-shadow: 0 1px 4px rgba(0,0,0,0.04); }}
-  header h1 {{ margin: 0; font-size: 17px; }}
-  .meta {{ font-size: 12px; color: #666; margin-top: 2px; }}
+  body {{
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    -webkit-font-smoothing: antialiased;
+  }}
+  header {{
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    background: var(--surface);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border-bottom: 1px solid var(--border);
+    padding: 12px 24px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }}
+  .header-info {{ min-width: 0; }}
+  header h1 {{ margin: 0; font-size: 16px; font-weight: 650; letter-spacing: -0.01em; }}
+  .meta {{ font-size: 12px; color: var(--text-muted); margin-top: 3px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }}
+  .count-pill {{ background: var(--accent-soft); color: var(--accent); padding: 1px 8px; border-radius: 999px; font-weight: 600; }}
   .controls {{ display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }}
-  #search, #dateFilter {{ padding: 6px 12px; border: 1px solid #d1d5db; border-radius: 16px; font-size: 13px; outline: none; background: #fff; }}
-  #search {{ width: 220px; }}
-  #search:focus, #dateFilter:focus {{ border-color: #07c160; }}
-  .btn {{ padding: 6px 12px; border: 1px solid #d1d5db; border-radius: 16px; background: #fff; font-size: 13px; cursor: pointer; }}
-  .btn.active {{ background: #07c160; color: #fff; border-color: #07c160; }}
-  .chat-container {{ max-width: 860px; margin: 18px auto; padding: 0 16px 80px; }}
-  .time-divider {{ text-align: center; margin: 20px 0 12px; }}
-  .time-divider span {{ background: #dcdcdc; color: #555; font-size: 12px; padding: 3px 10px; border-radius: 10px; }}
+  #search, #dateFilter, .btn {{
+    height: 34px;
+    padding: 0 12px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    font-size: 13px;
+    outline: none;
+    background: var(--control-bg);
+    color: var(--text);
+    transition: border-color 0.15s, background-color 0.15s, color 0.15s;
+  }}
+  #search {{ width: 210px; }}
+  #search:focus, #dateFilter:focus {{ border-color: var(--accent); }}
+  .btn {{ cursor: pointer; font-weight: 500; }}
+  .btn:hover {{ border-color: var(--accent); }}
+  .btn.active {{ background: var(--accent); color: #fff; border-color: var(--accent); }}
+  .chat-container {{ max-width: 860px; margin: 16px auto; padding: 8px 18px 96px; }}
+  .time-divider {{ text-align: center; margin: 22px 0 14px; }}
+  .time-divider span {{
+    background: var(--divider-bg);
+    color: var(--text-muted);
+    font-size: 11.5px;
+    padding: 4px 11px;
+    border-radius: 999px;
+    font-variant-numeric: tabular-nums;
+  }}
   .msg-row {{ display: flex; align-items: flex-start; gap: 10px; margin-bottom: 14px; }}
+  .msg-row.grouped {{ margin-top: -8px; margin-bottom: 10px; }}
   .msg-row.peer {{ justify-content: flex-start; }}
   .msg-row.me {{ justify-content: flex-end; }}
-  .msg-row.system {{ justify-content: center; }}
-  .avatar {{ width: 40px; height: 40px; border-radius: 8px; object-fit: cover; flex-shrink: 0; background: #ddd; }}
-  .avatar.placeholder {{ display: grid; place-items: center; background: #d5ddec; color: #475578; font-weight: 600; }}
-  .me .avatar.placeholder {{ background: #c4ead7; color: #246950; }}
-  .msg-main {{ display: flex; flex-direction: column; max-width: 72%; }}
-  .msg-row[data-type="image"] .msg-main {{ max-width: min(72%, 328px); }}
+  .msg-row.system {{ justify-content: center; margin: 14px 0; }}
+  .avatar {{ width: 38px; height: 38px; border-radius: 10px; object-fit: cover; flex-shrink: 0; background: var(--divider-bg); }}
+  .avatar.spacer {{ visibility: hidden; height: 1px; background: transparent; }}
+  .avatar.placeholder {{ display: grid; place-items: center; background: #d5ddec; color: #3f4f73; font-size: 14px; font-weight: 600; }}
+  .me .avatar.placeholder {{ background: #bfead2; color: #195b3e; }}
+  .msg-main {{ display: flex; flex-direction: column; max-width: 72%; min-width: 0; }}
+  .msg-row[data-type="image"] .msg-main {{ max-width: min(72%, 340px); }}
   .msg-row.me .msg-main {{ align-items: flex-end; }}
   .msg-row.peer .msg-main {{ align-items: flex-start; }}
-  .sender {{ font-size: 12px; color: #888; margin: 0 4px 4px; }}
-  .sender .ts {{ font-size: 11px; color: #aaa; margin-left: 6px; }}
-  .bubble {{ padding: 10px 14px; border-radius: 12px; line-height: 1.55; font-size: 15px; word-break: break-word; box-shadow: 0 1px 2px rgba(0,0,0,0.06); }}
-  .peer .bubble {{ background: #fff; border-top-left-radius: 3px; }}
-  .me .bubble {{ background: #95ec69; border-top-right-radius: 3px; }}
-  .system .bubble {{ background: #e0e0e0; color: #555; font-size: 13px; }}
-  .chat-img {{ max-width: min(300px, 100%); max-height: 400px; border-radius: 8px; display: block; cursor: zoom-in; }}
-  .card-link {{ display: flex; align-items: center; gap: 10px; text-decoration: none; color: inherit; }}
-  .card-cover {{ width: 56px; height: 56px; border-radius: 6px; object-fit: cover; flex-shrink: 0; }}
-  .card-title {{ font-weight: 600; font-size: 14px; }}
-  .card-desc {{ font-size: 12px; color: #555; margin-top: 3px; }}
+  .sender {{ font-size: 12px; color: var(--text-muted); margin: 0 4px 5px; display: flex; align-items: baseline; gap: 6px; }}
+  .sender .ts {{ font-size: 11px; color: var(--text-subtle); font-variant-numeric: tabular-nums; }}
+  .bubble {{
+    padding: 10px 14px;
+    border-radius: 14px;
+    line-height: 1.58;
+    font-size: 14.5px;
+    word-break: break-word;
+    box-shadow: var(--shadow-sm);
+  }}
+  .peer .bubble {{ background: var(--peer-bg); border: 1px solid var(--peer-border); border-top-left-radius: 4px; }}
+  .me .bubble {{ background: var(--me-bg); color: var(--me-text); border: 1px solid var(--me-border); border-top-right-radius: 4px; }}
+  .system .bubble {{ background: var(--system-bg); color: var(--text-muted); font-size: 12.5px; padding: 5px 12px; border-radius: 999px; box-shadow: none; }}
+  .bubble.img-bubble {{
+    padding: 0;
+    background: transparent !important;
+    border: none !important;
+    box-shadow: none;
+  }}
+  .bubble.missing-bubble {{
+    color: var(--text-muted);
+    font-size: 13px;
+    background: var(--system-bg) !important;
+    border: 1px dashed var(--border) !important;
+  }}
+  .chat-img {{
+    max-width: min(320px, 100%);
+    max-height: 420px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow-md);
+    display: block;
+    cursor: zoom-in;
+    transition: transform 0.16s ease;
+  }}
+  .chat-img:hover {{ transform: scale(1.01); }}
+  .bubble.card-bubble {{
+    background: var(--card-bg) !important;
+    color: var(--text) !important;
+    border: 1px solid var(--card-border) !important;
+    border-radius: 14px !important;
+    padding: 11px 13px;
+    min-width: 220px;
+    max-width: 340px;
+    box-shadow: var(--shadow-sm);
+  }}
+  .card-link {{ display: flex; align-items: center; gap: 12px; color: inherit; }}
+  .card-cover {{ width: 54px; height: 54px; border-radius: 8px; object-fit: cover; flex-shrink: 0; border: 1px solid var(--border); }}
+  .card-cover-empty {{ display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); font-size: 20px; font-weight: 700; }}
+  .card-info {{ min-width: 0; }}
+  .card-tag {{ font-size: 10.5px; color: var(--accent); font-weight: 600; margin-bottom: 2px; }}
+  .card-title {{ font-weight: 600; font-size: 14px; line-height: 1.35; color: var(--text); }}
+  .card-desc {{ font-size: 12px; color: var(--text-muted); margin-top: 3px; line-height: 1.4; }}
+  .empty-state {{ display: none; text-align: center; padding: 56px 20px; color: var(--text-muted); font-size: 14px; }}
+  .empty-state.show {{ display: block; }}
   .hidden {{ display: none !important; }}
-  #lightbox {{ position: fixed; inset: 0; background: rgba(0,0,0,0.88); display: none; align-items: center; justify-content: center; z-index: 999; cursor: zoom-out; }}
-  #lightbox img {{ max-width: 94vw; max-height: 94vh; border-radius: 6px; box-shadow: 0 4px 24px rgba(0,0,0,0.5); }}
+  .fab-group {{
+    position: fixed;
+    right: 20px;
+    bottom: 22px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    z-index: 30;
+  }}
+  .fab {{
+    width: 38px;
+    height: 38px;
+    border-radius: 50%;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    color: var(--text);
+    font-size: 15px;
+    cursor: pointer;
+    box-shadow: var(--shadow-md);
+    display: grid;
+    place-items: center;
+  }}
+  .fab:hover {{ border-color: var(--accent); color: var(--accent); }}
+  #lightbox {{
+    position: fixed;
+    inset: 0;
+    background: rgba(10, 14, 20, 0.9);
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    z-index: 999;
+    padding: 24px;
+  }}
+  #lightbox.open {{ display: flex; }}
+  #lightbox img {{ max-width: 90vw; max-height: 84vh; border-radius: 8px; box-shadow: 0 8px 32px rgba(0,0,0,0.55); }}
+  .lb-nav {{
+    position: fixed;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    border: 1px solid rgba(255,255,255,0.22);
+    background: rgba(255,255,255,0.12);
+    color: #fff;
+    font-size: 20px;
+    cursor: pointer;
+    display: grid;
+    place-items: center;
+  }}
+  .lb-nav:hover {{ background: rgba(255,255,255,0.24); }}
+  #lbPrev {{ left: 20px; }}
+  #lbNext {{ right: 20px; }}
+  #lbClose {{
+    position: fixed;
+    top: 18px;
+    right: 22px;
+    width: 38px;
+    height: 38px;
+    border-radius: 50%;
+    border: 1px solid rgba(255,255,255,0.22);
+    background: rgba(255,255,255,0.12);
+    color: #fff;
+    font-size: 18px;
+    cursor: pointer;
+  }}
+  #lbCaption {{ margin-top: 12px; color: rgba(255,255,255,0.8); font-size: 12.5px; font-variant-numeric: tabular-nums; }}
+  @media (max-width: 640px) {{
+    header {{ padding: 10px 14px; }}
+    #search {{ width: 100%; flex: 1 1 160px; }}
+    .msg-main {{ max-width: 82%; }}
+    .chat-container {{ padding: 6px 12px 84px; }}
+  }}
 </style>
 </head>
 <body>
 <header>
-  <div>
+  <div class="header-info">
     <h1>与 {html.escape(peer_nick)} 的 QQ 音乐聊天记录</h1>
-    <div class="meta">共 {len(records)} 条消息 · {total_imgs} 张图片 · 时间范围：{html.escape(time_range)}</div>
+    <div class="meta">
+      <span id="matchCount" class="count-pill">共 {len(records)} 条</span>
+      <span>{total_imgs} 张图片</span>
+      <span>{html.escape(time_range)}</span>
+    </div>
   </div>
   <div class="controls">
-    <select id="dateFilter" onchange="applyFilters()">{"".join(date_options)}</select>
-    <button id="imgOnlyBtn" class="btn" onclick="toggleImgOnly()">只看图片</button>
-    <input id="search" type="search" placeholder="搜索聊天内容..." oninput="applyFilters()">
+    <select id="dateFilter" aria-label="按日期筛选">{"".join(date_options)}</select>
+    <button id="imgOnlyBtn" class="btn" type="button">只看图片</button>
+    <input id="search" type="search" placeholder="搜索聊天内容..." aria-label="搜索聊天内容">
+    <button id="themeBtn" class="btn" type="button" title="切换浅色/深色模式">深色</button>
   </div>
 </header>
-<div class="chat-container">
+<div class="chat-container" id="chatContainer">
   {"".join(bubbles)}
+  <div id="emptyState" class="empty-state">没有找到匹配的聊天记录</div>
 </div>
-<div id="lightbox" onclick="this.style.display='none'"><img id="lightboxImg" alt="放大图片"></div>
+<div class="fab-group">
+  <button class="fab" type="button" title="回到顶部" onclick="window.scrollTo({{top:0,behavior:'smooth'}})">↑</button>
+  <button class="fab" type="button" title="跳到底部" onclick="window.scrollTo({{top:document.body.scrollHeight,behavior:'smooth'}})">↓</button>
+</div>
+<div id="lightbox" role="dialog" aria-modal="true" aria-label="图片预览">
+  <button id="lbClose" type="button" aria-label="关闭">×</button>
+  <button id="lbPrev" class="lb-nav" type="button" aria-label="上一张">‹</button>
+  <img id="lightboxImg" alt="放大图片">
+  <button id="lbNext" class="lb-nav" type="button" aria-label="下一张">›</button>
+  <div id="lbCaption"></div>
+</div>
 <script>
+const totalCount = {len(records)};
+const rows = Array.from(document.querySelectorAll('.msg-row'));
+const dividers = Array.from(document.querySelectorAll('.time-divider'));
+const searchInput = document.getElementById('search');
+const dateFilter = document.getElementById('dateFilter');
+const imgOnlyBtn = document.getElementById('imgOnlyBtn');
+const matchCountEl = document.getElementById('matchCount');
+const emptyStateEl = document.getElementById('emptyState');
+const themeBtn = document.getElementById('themeBtn');
+const lightbox = document.getElementById('lightbox');
+const lightboxImg = document.getElementById('lightboxImg');
+const lbCaption = document.getElementById('lbCaption');
+const lbPrev = document.getElementById('lbPrev');
+const lbNext = document.getElementById('lbNext');
+const lbClose = document.getElementById('lbClose');
+
 let imgOnly = false;
-function toggleImgOnly() {{
-  imgOnly = !imgOnly;
-  document.getElementById('imgOnlyBtn').classList.toggle('active', imgOnly);
-  applyFilters();
+let filterTimer = null;
+let galleryImgs = [];
+let galleryIdx = -1;
+
+function isDarkActive() {{
+  const explicit = document.documentElement.getAttribute('data-theme');
+  if (explicit) return explicit === 'dark';
+  return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
 }}
+function syncThemeLabel() {{
+  themeBtn.textContent = isDarkActive() ? '浅色' : '深色';
+}}
+themeBtn.addEventListener('click', () => {{
+  document.documentElement.setAttribute('data-theme', isDarkActive() ? 'light' : 'dark');
+  syncThemeLabel();
+}});
+syncThemeLabel();
+
 function applyFilters() {{
-  const q = document.getElementById('search').value.trim().toLowerCase();
-  const d = document.getElementById('dateFilter').value;
-  document.querySelectorAll('.msg-row').forEach(el => {{
-    const okText = !q || el.dataset.text.includes(q);
-    const okDate = !d || el.dataset.date === d;
-    const okImg = !imgOnly || el.dataset.type === 'image';
-    el.classList.toggle('hidden', !(okText && okDate && okImg));
-  }});
-  document.querySelectorAll('.time-divider').forEach(el => {{
-    const okDate = !d || el.dataset.date === d;
-    el.classList.toggle('hidden', !okDate || (q.length > 0) || imgOnly);
-  }});
+  const q = searchInput.value.trim().toLowerCase();
+  const d = dateFilter.value;
+  let visible = 0;
+  for (let i = 0; i < rows.length; i++) {{
+    const el = rows[i];
+    const ok = (!q || el.dataset.text.includes(q)) && (!d || el.dataset.date === d) && (!imgOnly || el.dataset.type === 'image');
+    el.classList.toggle('hidden', !ok);
+    if (ok) visible++;
+  }}
+  const hideDividers = q.length > 0 || imgOnly;
+  for (let i = 0; i < dividers.length; i++) {{
+    const el = dividers[i];
+    el.classList.toggle('hidden', hideDividers || (!!d && el.dataset.date !== d));
+  }}
+  matchCountEl.textContent = (visible === totalCount) ? ('共 ' + totalCount + ' 条') : ('显示 ' + visible + ' / ' + totalCount + ' 条');
+  emptyStateEl.classList.toggle('show', visible === 0 && totalCount > 0);
 }}
-function openLightbox(src) {{
-  document.getElementById('lightboxImg').src = src;
-  document.getElementById('lightbox').style.display = 'flex';
+
+searchInput.addEventListener('input', () => {{
+  clearTimeout(filterTimer);
+  filterTimer = setTimeout(applyFilters, 200);
+}});
+dateFilter.addEventListener('change', applyFilters);
+imgOnlyBtn.addEventListener('click', () => {{
+  imgOnly = !imgOnly;
+  imgOnlyBtn.classList.toggle('active', imgOnly);
+  applyFilters();
+}});
+
+function showLightboxAt(idx) {{
+  if (!galleryImgs.length) return;
+  galleryIdx = (idx + galleryImgs.length) % galleryImgs.length;
+  const target = galleryImgs[galleryIdx];
+  lightboxImg.src = target.src;
+  const ts = target.dataset.time ? (' · ' + target.dataset.time) : '';
+  lbCaption.textContent = (galleryIdx + 1) + ' / ' + galleryImgs.length + ts;
+  lbPrev.classList.toggle('hidden', galleryImgs.length <= 1);
+  lbNext.classList.toggle('hidden', galleryImgs.length <= 1);
+  lightbox.classList.add('open');
 }}
+function closeLightbox() {{
+  lightbox.classList.remove('open');
+}}
+
+document.getElementById('chatContainer').addEventListener('click', (ev) => {{
+  const img = ev.target.closest('img.chat-img');
+  if (!img) return;
+  galleryImgs = Array.from(document.querySelectorAll('.msg-row:not(.hidden) img.chat-img'));
+  const idx = galleryImgs.indexOf(img);
+  showLightboxAt(idx >= 0 ? idx : 0);
+}});
+lbPrev.addEventListener('click', (ev) => {{ ev.stopPropagation(); showLightboxAt(galleryIdx - 1); }});
+lbNext.addEventListener('click', (ev) => {{ ev.stopPropagation(); showLightboxAt(galleryIdx + 1); }});
+lbClose.addEventListener('click', (ev) => {{ ev.stopPropagation(); closeLightbox(); }});
+lightbox.addEventListener('click', (ev) => {{ if (ev.target === lightbox || ev.target === lightboxImg) closeLightbox(); }});
+document.addEventListener('keydown', (ev) => {{
+  if (!lightbox.classList.contains('open')) return;
+  if (ev.key === 'Escape') closeLightbox();
+  else if (ev.key === 'ArrowLeft') showLightboxAt(galleryIdx - 1);
+  else if (ev.key === 'ArrowRight') showLightboxAt(galleryIdx + 1);
+}});
 </script>
 </body>
 </html>

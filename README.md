@@ -19,7 +19,10 @@
   <a href="#常见问题">常见问题</a>
 </p>
 
-![HTML 预览。神椿市食堂把单曲循环听成了 99 碗咖喱乌冬，可不发来「单曲续碗」梗图](docs/preview.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/preview-dark.png">
+  <img src="docs/preview.png" alt="HTML 预览。神椿市食堂把单曲循环听成了 99 碗咖喱乌冬，可不发来「单曲续碗」梗图">
+</picture>
 
 <p align="center"><sub>使用虚构会话演示完整备份 · <a href="docs/kafu-udon.png">查看可不「单曲续碗」梗图</a></sub></p>
 
@@ -44,7 +47,7 @@ python export_from_har.py "../qqmusic-private/captured.har" --list
 python export_from_har.py "../qqmusic-private/captured.har" -o "../qqmusic-private/chat-01"
 ```
 
-**3. 打开备份**　双击 `chat-01/chat_history.html`，输入关键词搜索正文或分享卡片，按日期筛选，或点击「只看图片」后放大查看。核对正文、起止时间和图片下载结果，再清理不再需要的 HAR 副本。
+**3. 打开备份**　双击 `chat-01/chat_history.html`，输入关键词搜索正文或分享卡片，按日期筛选、切换浅色/深色模式，或点击「只看图片」后在灯箱中用方向键与 `Esc` 翻看原图。核对正文、起止时间和图片下载结果，再清理不再需要的 HAR 副本。
 
 **默认隐藏身份信息。** 页面用「我」「对方」或「系统」标记消息来源。正文、时间和图片仍会保留，文件未经加密。要保留昵称、头像和原始消息，可按下方说明选择完整备份。
 
