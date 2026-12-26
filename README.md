@@ -1,22 +1,22 @@
-<h1 align="center">QQMusic Chat Exporter</h1>
+<h1 align="center">QQMusic<sup>♫</sup> Chat&nbsp;Exporter</h1>
 
 <p align="center">
-  把 QQ 音乐私信保存为可搜索的图文记录。
+  备份 QQ 音乐私信，随时离线搜索。
 </p>
 
 <p align="center">
-  <a href="https://www.python.org/downloads/"><img src="docs/badges/python.svg" alt="Python 3.8+"></a>
-  <a href="export_from_har.py"><img src="docs/badges/stdlib.svg" alt="依赖：纯标准库"></a>
-  <a href="#导出文件"><img src="docs/badges/formats.svg" alt="导出 HTML、JSON、CSV、TXT"></a>
-  <a href="LICENSE"><img src="docs/badges/license.svg" alt="MIT 许可证"></a>
+  <a href="https://www.python.org/downloads/" title="下载 Python"><kbd>&nbsp;🐍&nbsp; <b>Python 3.8+</b>&nbsp;</kbd></a>
+  <a href="export_from_har.py" title="查看导出脚本"><kbd>&nbsp;◇&nbsp; <b>纯标准库</b>&nbsp;</kbd></a>
+  <a href="#导出文件" title="查看导出格式"><kbd>&nbsp;↓&nbsp; <b>HTML · JSON · CSV · TXT</b>&nbsp;</kbd></a>
+  <a href="LICENSE" title="查看 MIT 许可证"><kbd>&nbsp;✓&nbsp; <b>MIT</b>&nbsp;</kbd></a>
 </p>
 
 <p align="center">
-  <a href="#快速开始">快速开始</a> ·
-  <a href="docs/har.md">准备 HAR</a> ·
-  <a href="#命令行参数">参数</a> ·
-  <a href="#隐私与联网">隐私</a> ·
-  <a href="#常见问题">常见问题</a>
+  <a href="#快速开始"><strong>▶&nbsp;快速开始</strong></a>&nbsp;
+  <a href="docs/har.md">准备&nbsp;HAR</a>&nbsp;
+  <a href="#命令行参数" title="命令行参数">参数</a>&nbsp;
+  <a href="#隐私与联网" title="隐私与联网">隐私</a>&nbsp;
+  <a href="#常见问题" title="常见问题">问答</a>
 </p>
 
 <picture>
@@ -24,7 +24,9 @@
   <img src="docs/preview.png" alt="HTML 预览。神椿市食堂把单曲循环听成了 99 碗咖喱乌冬，可不发来「单曲续碗」梗图">
 </picture>
 
-<p align="center"><sub>使用虚构会话演示完整备份 · <a href="docs/kafu-udon.png">查看可不「单曲续碗」梗图</a></sub></p>
+<p align="center">
+  <sub>虚构会话 &nbsp;·&nbsp; <a href="docs/preview.png">浅色预览</a> &nbsp;·&nbsp; <a href="docs/preview-dark.png">深色预览</a> &nbsp;·&nbsp; <a href="docs/kafu-udon.png">「单曲续碗」梗图</a></sub>
+</p>
 
 ## 快速开始
 
