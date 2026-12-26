@@ -177,4 +177,4 @@ python -m unittest discover -s tests -v
 
 本项目是非官方工具，仅用于备份本人有权访问和保存的私信。请尊重对话参与者的隐私，遵守平台规则。分享卡片展示标题和描述，工具不下载歌曲音频。
 
-代码按 [MIT 许可证](LICENSE) 发布。预览中的[可不（KAFU）](https://musical-isotope.kamitsubaki.jp/product/kafu/)梗图为 AI 生成的非官方同人示例，聊天内容为虚构。
+代码按 [MIT 许可证](LICENSE) 发布。
