@@ -5,7 +5,10 @@
 </p>
 
 <p align="center">
-  <code>Python 3.8+</code> <code>纯标准库</code> <code>HTML/JSON/CSV/TXT</code> <a href="LICENSE"><code>MIT</code></a>
+  <a href="https://www.python.org/downloads/"><img src="docs/badges/python.svg" alt="Python 3.8+"></a>
+  <a href="export_from_har.py"><img src="docs/badges/stdlib.svg" alt="依赖：纯标准库"></a>
+  <a href="#导出文件"><img src="docs/badges/formats.svg" alt="导出 HTML、JSON、CSV、TXT"></a>
+  <a href="LICENSE"><img src="docs/badges/license.svg" alt="MIT 许可证"></a>
 </p>
 
 <p align="center">
