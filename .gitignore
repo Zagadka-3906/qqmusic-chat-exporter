@@ -1,0 +1,26 @@
+# Privacy & local runtime artifacts (NEVER commit these)
+*.har
+*.reqable
+*.chls
+*.saz
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.log
+
+# Exported personal chat outputs
+output/
+output_api/
+exported/
+images/
+raw_messages.json
+chat_history.*
+
+# Python cache
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.DS_Store
+Thumbs.db
