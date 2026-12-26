@@ -1,17 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-QQ 音乐私信全量历史记录导出工具（零第三方依赖，纯 Python 标准库）
+QQ 音乐私信备份工具（纯 Python 标准库）。
 
-工作原理：
-  1. 从用户本地抓包导出的 HAR 文件中自动提取当前账号的会话凭据（comm / Cookie / User-Agent）
-     以及抓包期间访问过的私信会话目标（支持多会话交互选择）。
-  2. 去除 Brotli 压缩标志，调用 QQ 音乐 PrivateMsgRead.GetMessage 接口，按 last_id 循环向前翻页
-     拉取该会话从最新到最早的全部云端历史消息（精确到秒，唯一 ID 去重）。
-  3. 并发下载聊天中全部无损原图（meta_data.url，失败自动回退缩略图）及双方头像。
-  4. 导出离线可浏览的 HTML 图文视图、JSON、CSV（兼容 Excel）与 TXT 纯文本。
-
-声明：本工具仅在本地运行，仅用于备份个人合法聊天记录，不会向任何第三方发送凭据或数据。
+从本人 HAR 读取登录信息，联网获取历史消息，生成仅引用本地图片的 HTML 及 JSON、CSV、TXT。
+默认省略身份字段和原始消息。正文、时间与下载的图片仍属于私人数据。
 """
 
 import argparse
@@ -20,16 +13,49 @@ import concurrent.futures
 import csv
 import datetime
 import html
+import http.client
 import json
 import os
 import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zlib
 
 API_URL = "https://u.y.qq.com/cgi-bin/musicu.fcg"
+MEDIA_DOMAINS = ("qpic.cn", "qlogo.cn", "gtimg.cn", "gtimg.com", "y.qq.com", "music.qq.com")
+
+
+class ExportError(Exception):
+    """只允许向终端输出不含用户数据的提示。"""
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # 返回 None 使 urllib 停止跳转。不信任响应提供的目标地址。
+        return None
+
+
+def open_request(req):
+    return urllib.request.build_opener(NoRedirect()).open(req, timeout=20)
+
+
+def media_url(url):
+    """只请求已知的图片域名。旧 HTTP 地址升级为 HTTPS，拒绝账号、端口和异常主机。"""
+    if not isinstance(url, str) or re.search(r"[\x00-\x20\x7f\\]", url):
+        return ""
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return ""
+    host = parts.netloc.lower()
+    if parts.scheme not in ("http", "https") or not re.fullmatch(r"[a-z0-9.-]+", host):
+        return ""
+    if not any(host == d or host.endswith("." + d) for d in MEDIA_DOMAINS):
+        return ""
+    return parts._replace(scheme="https", fragment="").geturl()
 
 
 def try_inflate_post_body(post_data):
@@ -82,12 +108,14 @@ def parse_har(har_path):
         har = json.load(f)
 
     auth = None
-    sessions = {}  # key -> dict(session_id, peer_uin, peer_enc_uin)
+    sessions = {}
 
     for entry in har.get("log", {}).get("entries", []):
         req = entry.get("request", {})
-        url = req.get("url", "")
-        if "musics.fcg" not in url and "musicu.fcg" not in url:
+        if not re.fullmatch(
+            r"https://u[0-9]*\.y\.qq\.com(?::443)?/cgi-bin/music[su]\.fcg(?:\?[^#]*)?",
+            req.get("url", ""), re.IGNORECASE
+        ):
             continue
         body_json = try_inflate_post_body(req.get("postData"))
         if not isinstance(body_json, dict) or "comm" not in body_json:
@@ -108,11 +136,15 @@ def parse_har(har_path):
         if not msg_req:
             continue
 
+        comm = dict(body_json["comm"])
+        my_uin = str(comm.get("qq") or comm.get("uin") or "").strip()
+        if not my_uin:
+            raise ExportError("无法确认当前账号，请重新准备单个账号的 HAR。")
+        if auth is not None and my_uin != auth["my_uin"]:
+            raise ExportError("HAR 中存在多个账号，请为每个账号单独准备文件。")
         if auth is None:
             hdrs = {h["name"].lower(): h["value"] for h in req.get("headers", [])}
-            comm = dict(body_json["comm"])
             comm.pop("br", None)  # 关闭 Brotli，直接返回明文 JSON
-            my_uin = str(comm.get("qq") or comm.get("uin") or "").strip()
             auth = {
                 "comm": comm,
                 "cookie": hdrs.get("cookie", ""),
@@ -139,38 +171,22 @@ def parse_har(har_path):
             else:
                 peer_enc_uin = uid
 
-        key = sid or peer_uin or peer_enc_uin
-        if key not in sessions:
-            sessions[key] = {
-                "session_id": sid,
-                "peer_uin": peer_uin,
-                "peer_enc_uin": peer_enc_uin,
-            }
-        else:
-            if sid and not sessions[key]["session_id"]:
-                sessions[key]["session_id"] = sid
-            if peer_uin and not sessions[key]["peer_uin"]:
-                sessions[key]["peer_uin"] = peer_uin
-            if peer_enc_uin and not sessions[key]["peer_enc_uin"]:
-                sessions[key]["peer_enc_uin"] = peer_enc_uin
+        # 只合并具有相同明确标识的请求，不能依据候选数量猜测联系人。
+        key = ("session", sid) if sid else ("user", uid)
+        session = sessions.setdefault(key, {
+            "session_id": sid, "peer_uin": "", "peer_enc_uin": "", "request_count": 0,
+        })
+        session["peer_uin"] = session["peer_uin"] or peer_uin
+        session["peer_enc_uin"] = session["peer_enc_uin"] or peer_enc_uin
+        session["request_count"] += 1
 
     if auth is None:
-        raise RuntimeError(
+        raise ExportError(
             "未在 HAR 文件中找到 QQ 音乐私信请求 (music.privateMsg.PrivateMsgRead.GetMessage)。\n"
             "请确认抓包时已打开目标聊天页面并向上翻动加载历史消息，且 HTTPS 已正确解密。"
         )
 
-    # 合并可能拆成两条的“纯 encrypt_uin 首屏请求”和“带 session_id 的翻页请求”
-    merged_list = list(sessions.values())
-    if len(merged_list) > 1:
-        with_sid = [s for s in merged_list if s["session_id"]]
-        only_enc = [s for s in merged_list if not s["session_id"] and s["peer_enc_uin"]]
-        # 如果恰好有一个带 session_id 且有一个纯 enc_uin，稍后通过首屏响应补齐信息
-        if with_sid and len(with_sid) == 1 and len(only_enc) == 1:
-            with_sid[0]["peer_enc_uin"] = with_sid[0]["peer_enc_uin"] or only_enc[0]["peer_enc_uin"]
-            merged_list = with_sid
-
-    return auth, merged_list
+    return auth, list(sessions.values())
 
 
 def fetch_page(auth, param, max_retries=5):
@@ -183,26 +199,32 @@ def fetch_page(auth, param, max_retries=5):
         },
     }
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    headers = {
-        "Content-Type": "application/json; charset=utf-8",
-        "Cookie": auth["cookie"],
-        "User-Agent": auth["user_agent"],
-    }
+    headers = {"Content-Type": "application/json; charset=utf-8"}
     for attempt in range(1, max_retries + 1):
         try:
             req = urllib.request.Request(API_URL, data=body, headers=headers, method="POST")
-            with urllib.request.urlopen(req, timeout=20) as resp:
+            req.add_unredirected_header("Cookie", auth["cookie"])
+            req.add_unredirected_header("User-Agent", auth["user_agent"])
+            with open_request(req) as resp:
                 raw = resp.read()
                 res = json.loads(raw.decode("utf-8"))
             req_res = res.get("req", {})
             if req_res.get("code", -1) != 0:
-                raise RuntimeError(f"API 返回错误 code={req_res.get('code')}: {str(req_res)[:300]}")
-            return req_res.get("data", {})
-        except Exception as e:
+                raise ExportError("私信接口返回错误，请检查登录状态和 HAR 是否有效。")
+            data = req_res.get("data") or {}
+            returned = (data.get("session") or {}).get("session_id")
+            if returned and param.get("session_id") and str(returned) != param["session_id"]:
+                raise ExportError("接口返回的会话与选择不一致，已停止导出。")
+            return data
+        except (OSError, ValueError, http.client.HTTPException) as exc:
+            if isinstance(exc, urllib.error.HTTPError):
+                exc.close()
+                if 300 <= exc.code < 400:
+                    raise ExportError("已阻止接口重定向，未向跳转地址发送请求。") from None
             if attempt == max_retries:
-                raise
+                raise ExportError("请求失败，请检查网络连接和 HAR 文件。") from None
             wait = min(8.0, 0.8 * attempt)
-            print(f"    [!] 第 {attempt} 次请求异常 ({e})，{wait:.1f}s 后重试...", flush=True)
+            print(f"    [!] 第 {attempt} 次请求失败，{wait:.1f}s 后重试...", flush=True)
             time.sleep(wait)
 
 
@@ -304,18 +326,12 @@ def fetch_all_messages(auth, session_info, page_size=100, delay_sec=0.08):
 
         oldest = msgs_sorted[0]
         oldest_id = oldest.get("id")
-        oldest_ts = oldest.get("time") or 0
-        oldest_str = (
-            datetime.datetime.fromtimestamp(oldest_ts).strftime("%Y-%m-%d %H:%M:%S")
-            if oldest_ts
-            else "未知"
-        )
 
         if page == 1 or page % 10 == 0 or new_count == 0 or not has_more:
             elapsed = time.time() - t0
             print(
                 f"[第 {page:04d} 页] 本页 {len(msgs):3d} 条 | 新增 {new_count:3d} | "
-                f"累计 {len(all_by_id):6d} 条 | has_more={has_more} | 最早: {oldest_str} | {elapsed:.1f}s",
+                f"累计 {len(all_by_id):6d} 条 | {elapsed:.1f}s",
                 flush=True,
             )
 
@@ -336,67 +352,86 @@ def fetch_all_messages(auth, session_info, page_size=100, delay_sec=0.08):
     )
 
 
-def guess_ext(url, content_type=""):
-    ct = (content_type or "").lower()
-    if "png" in ct:
+def image_extension(data):
+    """忽略文件名和响应头，避免将错误页等内容保存为图片。"""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
         return ".png"
-    if "webp" in ct:
+    if data.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if data.startswith(b"RIFF") and data[8:12] == b"WEBP":
         return ".webp"
-    if "gif" in ct:
+    if data.startswith((b"GIF87a", b"GIF89a")):
         return ".gif"
-    m = re.search(r"\.(jpg|jpeg|png|webp|gif)(?:\?|$)", url.lower())
-    if m:
-        return "." + m.group(1)
-    return ".jpg"
+    return ""
+
+
+def private_file(path, mode="x", **kwargs):
+    return open(path, mode, opener=lambda name, flags: os.open(name, flags, 0o600), **kwargs)
 
 
 def download_one_image(task):
     idx, urls, base_name, images_dir = task
     headers = {"User-Agent": "Mozilla/5.0"}
-    for ext in (".jpg", ".jpeg", ".png", ".webp", ".gif"):
-        p = os.path.join(images_dir, base_name + ext)
-        if os.path.exists(p) and os.path.getsize(p) > 200:
-            return idx, f"images/{base_name}{ext}", True, "cached"
-
-    last_err = ""
-    for url in urls:
-        if not url or not url.startswith("http"):
+    for url in dict.fromkeys(media_url(u) for u in urls):
+        if not url:
             continue
         for attempt in range(3):
             try:
                 req = urllib.request.Request(url, headers=headers)
-                with urllib.request.urlopen(req, timeout=20) as resp:
+                with open_request(req) as resp:
                     data = resp.read()
-                    if len(data) < 100:
-                        raise RuntimeError(f"empty body ({len(data)}B)")
-                    ext = guess_ext(url, resp.headers.get("Content-Type", ""))
-                    fname = base_name + ext
-                    full_path = os.path.join(images_dir, fname)
-                    with open(full_path, "wb") as f:
-                        f.write(data)
-                    return idx, f"images/{fname}", True, f"ok({len(data)}B)"
-            except Exception as e:
-                last_err = str(e)
-                time.sleep(0.4 * (attempt + 1))
-    return idx, "", False, last_err
+            except urllib.error.HTTPError as exc:
+                exc.close()
+                break
+            except (OSError, ValueError, http.client.HTTPException):
+                if attempt < 2:
+                    time.sleep(0.4 * (attempt + 1))
+                continue
+            ext = image_extension(data)
+            if not ext:
+                break
+            fname = base_name + ext
+            with private_file(os.path.join(images_dir, fname), "xb") as f:
+                f.write(data)
+            return idx, f"images/{fname}", True
+    return idx, "", False
 
 
-def export_all(raw_messages, my_uin, session_info, output_dir, download_images=True, workers=16):
+def check_output_dir(path):
+    if os.path.islink(path) or getattr(os.path, "isjunction", lambda p: False)(path):
+        raise ExportError("请使用普通目录保存备份，不能使用目录链接。")
+    if os.path.exists(path) and (not os.path.isdir(path) or os.listdir(path)):
+        raise ExportError("输出目录非空或路径已占用。请用 -o 指定一个新的空目录。")
+
+
+def csv_cell(value):
+    """让可能被表格软件当成公式的字符串以文本形式导入。"""
+    if isinstance(value, str) and re.match(r"^[\s\ufeff\u200b]*[=+\-@＝＋－＠\t\r\n]", value):
+        return "'" + value
+    return value
+
+
+def export_all(raw_messages, my_uin, session_info, output_dir, download_images=True,
+               workers=16, include_private=False):
+    check_output_dir(output_dir)
+    os.makedirs(output_dir, mode=0o700, exist_ok=True)
     images_dir = os.path.join(output_dir, "images")
-    os.makedirs(images_dir, exist_ok=True)
+    # 独占创建，防止两个导出任务同时写入同一个备份。
+    os.mkdir(images_dir, mode=0o700)
 
-    raw_json_path = os.path.join(output_dir, "raw_messages.json")
-    with open(raw_json_path, "w", encoding="utf-8") as f:
-        json.dump(raw_messages, f, ensure_ascii=False)
-    print(f"[+] 已保存原始消息备份: {raw_json_path} ({len(raw_messages)} 条)")
+    if include_private:
+        raw_json_path = os.path.join(output_dir, "raw_messages.json")
+        with private_file(raw_json_path, encoding="utf-8") as f:
+            json.dump(raw_messages, f, ensure_ascii=False)
+        print(f"[+] 已保存原始消息备份（{len(raw_messages)} 条）")
 
     peer_uin = session_info["peer_uin"]
     my_nick = "我"
-    peer_nick = session_info["peer_nick"] or "对方"
+    peer_nick = (session_info["peer_nick"] or "对方") if include_private else "对方"
     my_avatar_url = ""
     peer_avatar_url = ""
 
-    for m in reversed(raw_messages):
+    for m in (reversed(raw_messages) if include_private else ()):
         fu = m.get("from_user") or {}
         uin = str(fu.get("uin") or "").strip()
         if uin == my_uin and not my_avatar_url:
@@ -428,7 +463,7 @@ def export_all(raw_messages, my_uin, session_info, output_dir, download_images=T
             sender_name = peer_nick
         else:
             role = "system"
-            sender_name = (fu.get("nick") or "系统").strip()
+            sender_name = (fu.get("nick") or "系统").strip() if include_private else "系统"
 
         ts = int(m.get("time") or 0)
         time_str = datetime.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S") if ts else ""
@@ -448,23 +483,21 @@ def export_all(raw_messages, my_uin, session_info, output_dir, download_images=T
 
         rec = {
             "index": idx,
-            "id": m.get("id", ""),
             "time": ts,
             "time_str": time_str,
             "date": date_str,
             "sender_role": role,
-            "sender_uin": uin,
             "sender_name": sender_name,
             "msg_type": msg_type_num,
             "type": "text",
             "text": content,
             "title": title,
-            "url": orig_url,
-            "pic_url": pic_url,
             "width": meta.get("width", 0),
             "height": meta.get("height", 0),
             "image_local": "",
         }
+        if include_private:
+            rec.update(id=m.get("id", ""), sender_uin=uin, url=orig_url, pic_url=pic_url)
 
         if is_image:
             rec["type"] = "image"
@@ -505,12 +538,12 @@ def export_all(raw_messages, my_uin, session_info, output_dir, download_images=T
             avatar_tasks.append((-2, [peer_avatar_url], "avatar_peer", images_dir))
 
         print(
-            f"[+] 开始并发下载 {len(download_tasks)} 张图片（{workers} 线程，优先无损原图）...",
+            f"[+] 开始下载 {len(download_tasks)} 张图片及封面（{workers} 线程）...",
             flush=True,
         )
         t_img = time.time()
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
-            for idx_code, rel_path, ok, _ in ex.map(download_one_image, avatar_tasks):
+            for idx_code, rel_path, ok in ex.map(download_one_image, avatar_tasks):
                 if ok:
                     if idx_code == -1:
                         avatar_local["me"] = rel_path
@@ -520,7 +553,7 @@ def export_all(raw_messages, my_uin, session_info, output_dir, download_images=T
             futures = [ex.submit(download_one_image, t) for t in download_tasks]
             done_cnt = 0
             for fut in concurrent.futures.as_completed(futures):
-                rec_i, rel_path, ok, _ = fut.result()
+                rec_i, rel_path, ok = fut.result()
                 done_cnt += 1
                 if ok:
                     ok_cnt += 1
@@ -538,12 +571,12 @@ def export_all(raw_messages, my_uin, session_info, output_dir, download_images=T
 
     # 1. JSON
     json_path = os.path.join(output_dir, "chat_history.json")
-    with open(json_path, "w", encoding="utf-8") as f:
+    with private_file(json_path, encoding="utf-8") as f:
         json.dump(
             {
                 "peer_name": peer_nick,
                 "my_name": my_nick,
-                "session_id": session_info["session_id"],
+                **({"session_id": session_info["session_id"]} if include_private else {}),
                 "exported_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 "total_messages": len(records),
                 "total_images": total_imgs,
@@ -558,31 +591,27 @@ def export_all(raw_messages, my_uin, session_info, output_dir, download_images=T
 
     # 2. CSV (UTF-8 BOM)
     csv_path = os.path.join(output_dir, "chat_history.csv")
-    with open(csv_path, "w", encoding="utf-8-sig", newline="") as f:
-        w = csv.writer(f)
-        w.writerow(["序号", "精确时间", "发送方", "类型", "内容", "标题", "本地图片", "原图链接"])
+    with private_file(csv_path, encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f, quoting=csv.QUOTE_ALL)
+        columns = ["序号", "精确时间", "发送方", "类型", "内容", "标题", "本地图片"]
+        w.writerow(columns + (["原始链接"] if include_private else []))
         for r in records:
-            w.writerow(
-                [
-                    r["index"],
-                    r["time_str"],
-                    r["sender_name"],
-                    r["type"],
-                    r["text"],
-                    r["title"],
-                    r["image_local"],
-                    r["url"] or r["pic_url"],
-                ]
-            )
+            values = [r[key] for key in ("index", "time_str", "sender_name", "type",
+                                          "text", "title", "image_local")]
+            if include_private:
+                values.append(r["url"] or r["pic_url"])
+            w.writerow(map(csv_cell, values))
 
     # 3. TXT
     txt_path = os.path.join(output_dir, "chat_history.txt")
-    with open(txt_path, "w", encoding="utf-8") as f:
+    with private_file(txt_path, encoding="utf-8") as f:
         for r in records:
             if r["type"] == "image":
-                f.write(f"[{r['time_str']}] {r['sender_name']}: [图片: {r['image_local'] or r['url']}]\n")
+                src = r["image_local"] or r.get("url") or r.get("pic_url") or "未下载"
+                f.write(f"[{r['time_str']}] {r['sender_name']}: [图片: {src}]\n")
             elif r["type"] == "card":
-                f.write(f"[{r['time_str']}] {r['sender_name']}: [卡片] {r['title']} - {r['text']} ({r['url']})\n")
+                link = f" ({r['url']})" if r.get("url") else ""
+                f.write(f"[{r['time_str']}] {r['sender_name']}: [卡片] {r['title']} - {r['text']}{link}\n")
             else:
                 f.write(f"[{r['time_str']}] {r['sender_name']}: {r['text']}\n")
 
@@ -607,14 +636,15 @@ def export_all(raw_messages, my_uin, session_info, output_dir, download_images=T
         av_html = (
             f'<img class="avatar" src="{html.escape(av_src)}" alt="">'
             if av_src
-            else '<div class="avatar placeholder"></div>'
+            else f'<div class="avatar placeholder">{"我" if role == "me" else "友"}</div>'
         )
 
         if r["type"] == "image":
-            img_src = r["image_local"] or r["url"] or r["pic_url"]
+            img_src = r["image_local"]
             body = (
                 f'<img class="chat-img" src="{html.escape(img_src)}" loading="lazy" '
                 f'onclick="openLightbox(this.src)" alt="图片">'
+                if img_src else '<span class="missing">[图片未下载]</span>'
             )
             search_txt = "[图片]"
         elif r["type"] == "card":
@@ -623,17 +653,11 @@ def export_all(raw_messages, my_uin, session_info, output_dir, download_images=T
                 if r["image_local"]
                 else ""
             )
-            link_open = (
-                f'<a class="card-link" href="{html.escape(r["url"])}" target="_blank">'
-                if r["url"].startswith("http")
-                else '<div class="card-link">'
-            )
-            link_close = "</a>" if r["url"].startswith("http") else "</div>"
             body = (
-                f'{link_open}{cover}<div class="card-info">'
+                f'<div class="card-link">{cover}<div class="card-info">'
                 f'<div class="card-title">{html.escape(r["title"] or "分享内容")}</div>'
                 f'<div class="card-desc">{html.escape(r["text"])}</div>'
-                f"</div>{link_close}"
+                "</div></div>"
             )
             search_txt = f'{r["title"]} {r["text"]}'.lower()
         else:
@@ -656,8 +680,10 @@ def export_all(raw_messages, my_uin, session_info, output_dir, download_images=T
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>QQ 音乐聊天记录 - {html.escape(peer_nick)}</title>
+<title>QQ 音乐聊天记录</title>
 <style>
   * {{ box-sizing: border-box; }}
   body {{ margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; background: #ededed; color: #222; }}
@@ -678,7 +704,10 @@ def export_all(raw_messages, my_uin, session_info, output_dir, download_images=T
   .msg-row.me {{ justify-content: flex-end; }}
   .msg-row.system {{ justify-content: center; }}
   .avatar {{ width: 40px; height: 40px; border-radius: 8px; object-fit: cover; flex-shrink: 0; background: #ddd; }}
+  .avatar.placeholder {{ display: grid; place-items: center; background: #d5ddec; color: #475578; font-weight: 600; }}
+  .me .avatar.placeholder {{ background: #c4ead7; color: #246950; }}
   .msg-main {{ display: flex; flex-direction: column; max-width: 72%; }}
+  .msg-row[data-type="image"] .msg-main {{ max-width: min(72%, 328px); }}
   .msg-row.me .msg-main {{ align-items: flex-end; }}
   .msg-row.peer .msg-main {{ align-items: flex-start; }}
   .sender {{ font-size: 12px; color: #888; margin: 0 4px 4px; }}
@@ -687,7 +716,7 @@ def export_all(raw_messages, my_uin, session_info, output_dir, download_images=T
   .peer .bubble {{ background: #fff; border-top-left-radius: 3px; }}
   .me .bubble {{ background: #95ec69; border-top-right-radius: 3px; }}
   .system .bubble {{ background: #e0e0e0; color: #555; font-size: 13px; }}
-  .chat-img {{ max-width: 300px; max-height: 400px; border-radius: 8px; display: block; cursor: zoom-in; }}
+  .chat-img {{ max-width: min(300px, 100%); max-height: 400px; border-radius: 8px; display: block; cursor: zoom-in; }}
   .card-link {{ display: flex; align-items: center; gap: 10px; text-decoration: none; color: inherit; }}
   .card-cover {{ width: 56px; height: 56px; border-radius: 6px; object-fit: cover; flex-shrink: 0; }}
   .card-title {{ font-weight: 600; font-size: 14px; }}
@@ -712,7 +741,7 @@ def export_all(raw_messages, my_uin, session_info, output_dir, download_images=T
 <div class="chat-container">
   {"".join(bubbles)}
 </div>
-<div id="lightbox" onclick="this.style.display='none'"><img id="lightboxImg" src=""></div>
+<div id="lightbox" onclick="this.style.display='none'"><img id="lightboxImg" alt="放大图片"></div>
 <script>
 let imgOnly = false;
 function toggleImgOnly() {{
@@ -742,93 +771,110 @@ function openLightbox(src) {{
 </body>
 </html>
 """
-    with open(html_path, "w", encoding="utf-8") as f:
+    with private_file(html_path, encoding="utf-8") as f:
         f.write(html_doc)
 
     return html_path, json_path, csv_path, txt_path, len(records), total_imgs, ok_cnt, fail_cnt
 
 
-def main():
-    parser = argparse.ArgumentParser(
-        description="从 QQ 音乐抓包 HAR 文件一键全量导出私信聊天记录与无损原图"
+class PrivateArgumentParser(argparse.ArgumentParser):
+    def error(self, message):
+        # argparse 默认会回显用户的输入，可能包含私人路径。
+        self.exit(2, "[!] 命令行参数有误，请用 --help 查看用法。\n")
+
+
+def run():
+    parser = PrivateArgumentParser(
+        prog="export_from_har.py", description="从本人 HAR 导出 QQ 音乐私信；默认省略身份字段和原始消息。",
+        allow_abbrev=False,
     )
-    parser.add_argument("har", nargs="?", default="captured.har", help="Reqable / 抓包导出的 HAR 文件路径（默认 captured.har）")
-    parser.add_argument("-o", "--output", default="output", help="导出目录（默认 ./output）")
-    parser.add_argument("--page-size", type=int, default=100, help="单页拉取条数（默认 100）")
-    parser.add_argument("--delay", type=float, default=0.08, help="翻页请求间隔秒数（默认 0.08）")
-    parser.add_argument("--workers", type=int, default=16, help="原图并发下载线程数（默认 16）")
-    parser.add_argument("--no-images", action="store_true", help="仅导出文字和链接，不下载原图")
-    parser.add_argument("--list", action="store_true", help="仅解析 HAR 中包含的会话目标并退出（不拉取消息）")
-    parser.add_argument("--session-index", type=int, default=None, help="当 HAR 中有多个会话时，直接指定导出第几个（从 1 开始）")
+    parser.add_argument("har", nargs="?", default="captured.har", help="HAR 文件路径（默认 captured.har）")
+    parser.add_argument("-o", "--output", default="output", help="新目录或空目录（默认 ./output）")
+    parser.add_argument("--page-size", type=int, default=100, help="每页的消息条数（默认 100）")
+    parser.add_argument("--delay", type=float, default=0.08, help="翻页间隔秒数（默认 0.08）")
+    parser.add_argument("--workers", type=int, default=16, help="图片下载线程数（默认 16）")
+    parser.add_argument("--no-images", action="store_true", help="跳过图片、封面和头像下载")
+    parser.add_argument("--include-private", action="store_true",
+                        help="额外保留昵称、标识、媒体链接和原始消息，并允许下载头像")
+    parser.add_argument("--list", action="store_true", help="仅在本地列出会话序号和请求数")
+    parser.add_argument("--session-index", type=int, help="指定会话序号（从 1 开始）")
     args = parser.parse_args()
+    if args.page_size <= 0 or args.workers <= 0 or not 0 <= args.delay < float("inf"):
+        raise ExportError("页大小和线程数必须为正整数，翻页间隔必须为非负有限数。")
+    if not os.path.isfile(args.har):
+        raise ExportError("找不到 HAR 文件，请检查文件名和路径。")
 
-    if not os.path.exists(args.har):
-        print(f"[!] 找不到 HAR 文件: {args.har}")
-        sys.exit(1)
-
-    print(f"[+] 正在解析 HAR 文件: {args.har}", flush=True)
+    print("[+] 正在解析 HAR 文件...", flush=True)
     auth, sessions = parse_har(args.har)
-    print(f"[+] 已读取当前账号凭据（检测到 {len(sessions)} 个私信会话）", flush=True)
-
     if not sessions:
-        print("[!] HAR 中未检测到任何私信会话。")
-        sys.exit(1)
+        raise ExportError("HAR 中未检测到任何私信会话。")
+    print(f"[+] 检测到 {len(sessions)} 个候选会话（按请求首次出现的顺序排列）")
+    index = args.session_index
+    if args.list or (index is None and len(sessions) > 1):
+        for i, session in enumerate(sessions, start=1):
+            print(f"  [{i}] 会话 {i} · {session['request_count']} 次请求")
+        if args.list:
+            return
+        sel = input("请输入目标会话序号，直接回车取消：").strip()
+        if not sel:
+            print("[+] 已取消导出。")
+            return
+        if not sel.isdecimal():
+            raise ExportError("会话序号无效，已取消导出。")
+        index = int(sel)
+    if index is None:
+        index = 1
+    if not 1 <= index <= len(sessions):
+        raise ExportError(f"会话序号超出范围（1~{len(sessions)}）。")
 
-    if args.list:
-        for i, s in enumerate(sessions, start=1):
-            print(f"  [{i}] session_id={s['session_id'] or '(待首屏解析)'} | peer_uin={s['peer_uin'] or '-'} | enc_uin={s['peer_enc_uin'] or '-'}")
-        return
-
-    if len(sessions) == 1:
-        chosen = sessions[0]
-    elif args.session_index is not None:
-        if 1 <= args.session_index <= len(sessions):
-            chosen = sessions[args.session_index - 1]
-        else:
-            print(f"[!] --session-index 超出范围（1~{len(sessions)}）")
-            sys.exit(1)
-    else:
-        print("\n检测到多个私信会话，请选择要导出的目标：")
-        for i, s in enumerate(sessions, start=1):
-            print(f"  [{i}] session_id={s['session_id'] or '(首屏自动解析)'} | user_id={s['peer_uin'] or s['peer_enc_uin']}")
-        sel = input(f"请输入序号 (1-{len(sessions)}，默认 1): ").strip()
-        idx = int(sel) if sel.isdigit() and 1 <= int(sel) <= len(sessions) else 1
-        chosen = sessions[idx - 1]
-
-    print("[+] 正在确认会话元数据...", flush=True)
-    session_info = resolve_session_meta(auth, chosen)
-    print(
-        f"[+] 目标联系人: {session_info['peer_nick']} | session_id: {session_info['session_id']}\n"
-        f"[+] 开始全量拉取历史消息（每页 {args.page_size} 条）...\n",
-        flush=True,
-    )
-
-    os.makedirs(args.output, exist_ok=True)
+    check_output_dir(args.output)
+    if args.include_private:
+        print("[!] 已启用完整备份，文件含身份标识、链接及原始消息，请勿公开。")
+    print(f"[+] 正在确认会话 {index} 并拉取历史消息...", flush=True)
     t_start = time.time()
+    session_info = resolve_session_meta(auth, sessions[index - 1])
     raw_messages = fetch_all_messages(
         auth, session_info, page_size=args.page_size, delay_sec=args.delay
     )
-    print(f"\n[+] 全量消息拉取完成！共 {len(raw_messages)} 条，耗时 {time.time() - t_start:.1f} 秒。")
     if not raw_messages:
-        print("[!] 未拉取到任何消息。")
+        print("[!] 未拉取到任何消息，未写入文件。")
         return
 
-    html_p, json_p, csv_p, txt_p, n_msg, n_img, ok_img, fail_img = export_all(
+    result = export_all(
         raw_messages,
         auth["my_uin"],
         session_info,
         args.output,
         download_images=not args.no_images,
         workers=args.workers,
+        include_private=args.include_private,
     )
-    print(f"\n[✓] 全部导出完成！总耗时 {time.time() - t_start:.1f} 秒")
-    print(f"    - 总消息数: {n_msg} 条")
-    print(f"    - 图片总数: {n_img} 张（原图下载成功 {ok_img}，失败 {fail_img}）")
-    print(f"    - HTML 图文版: {os.path.abspath(html_p)}")
-    print(f"    - JSON 备份  : {os.path.abspath(json_p)}")
-    print(f"    - CSV  表格  : {os.path.abspath(csv_p)}")
-    print(f"    - TXT  纯文本: {os.path.abspath(txt_p)}")
-    print("\n[安全提醒] 导出完成后，请妥善保存或删除你的 .har 文件（其中包含登录 Cookie）。")
+    n_msg, n_img, ok_img, fail_img = result[4:]
+    print(f"[+] 导出完成！共 {n_msg} 条消息，{n_img} 条图片消息，耗时 {time.time() - t_start:.1f} 秒。")
+    if not args.no_images:
+        print(f"    图片及封面下载成功 {ok_img}，失败或已拦截 {fail_img}。")
+    print("    可打开输出目录内的 chat_history.html 浏览。")
+    print("[安全提醒] 备份仍包含私人内容，请妥善保管备份并清理不再需要的 HAR。")
+
+
+def main():
+    try:
+        run()
+    except ExportError as exc:
+        message = str(exc)
+    except json.JSONDecodeError:
+        message = "HAR 格式有误，请确认文件完整且为 JSON 格式。"
+    except (EOFError, KeyboardInterrupt):
+        message = "已取消操作。"
+    except OSError:
+        message = "无法访问文件或网络，请检查权限、目录和网络连接。"
+    except Exception:
+        # 未知异常的详情和回溯可能包含令牌、响应正文或本机路径。
+        message = "处理失败，请检查 HAR 和消息格式。为保护隐私，已隐藏异常详情。"
+    else:
+        return
+    print(f"[!] {message}", file=sys.stderr)
+    sys.exit(1)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,12 @@
 # Privacy & local runtime artifacts (NEVER commit these)
 *.har
+*.har.*
+*.zip
+*.7z
+*.rar
+*.tar
+*.tar.gz
+*.tgz
 *.reqable
 *.chls
 *.saz
@@ -12,6 +19,8 @@
 # Exported personal chat outputs
 output/
 output_api/
+qqmusic-private/
+chat-[0-9]*/
 exported/
 images/
 raw_messages.json
