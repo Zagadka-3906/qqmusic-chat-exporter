@@ -1,10 +1,19 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="130" height="28" viewBox="0 0 130 28" role="img" aria-label="依赖：纯标准库">
-  <title>依赖 · 纯标准库</title>
-  <rect width="130" height="28" rx="7" fill="#222c43"/>
-  <path d="M62 0h61a7 7 0 0 1 7 7v14a7 7 0 0 1-7 7H62z" fill="#007867"/>
-  <path d="M17 6.5 24 10.3v7.5l-7 3.8-7-3.8v-7.5zM10 10.3l7 3.8 7-3.8M17 14.1v7.5M13.5 8.4l7 3.8" fill="none" stroke="#6de6c9" stroke-width="1.5" stroke-linejoin="round"/>
-  <g fill="#fff" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="12" font-weight="600" text-anchor="middle">
-    <text x="41" y="18.5">依赖</text>
-    <text x="96" y="18.5">纯标准库</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="112" height="34" viewBox="0 0 112 34" role="img" aria-label="纯标准库">
+  <title>纯标准库</title>
+  <style>
+    svg { color: #09845e; }
+    rect { fill: #f8fafb; stroke: #dae2e8; }
+    text { fill: #253344; font: 600 13px "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", Arial, sans-serif; }
+    @media (prefers-color-scheme: dark) {
+      svg { color: #4adda6; }
+      rect { fill: #161d25; stroke: #333e49; }
+      text { fill: #e4ebf2; }
+    }
+  </style>
+  <rect x="2.5" y="1.5" width="107" height="31" rx="15.5"/>
+  <g transform="translate(15 7)" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="m10 2 8.5 4.3-8.5 4.3-8.5-4.3Z" fill="currentColor" fill-opacity=".12"/>
+    <path d="m1.5 10.2 8.5 4.3 8.5-4.3M1.5 14.1l8.5 4.3 8.5-4.3"/>
   </g>
+  <text x="42" y="21.5">纯标准库</text>
 </svg>

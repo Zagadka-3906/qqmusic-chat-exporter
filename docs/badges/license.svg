@@ -1,10 +1,19 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="104" height="28" viewBox="0 0 104 28" role="img" aria-label="MIT 许可证">
-  <title>许可 · MIT</title>
-  <rect width="104" height="28" rx="7" fill="#222c43"/>
-  <path d="M62 0h35a7 7 0 0 1 7 7v14a7 7 0 0 1-7 7H62z" fill="#b35413"/>
-  <path d="M17 6.5v14m-3 0h6M11 10l6-1.5 6 1.5M12 10l-3 6h6zm10 0-3 6h6zM9 16q3 4 6 0m4 0q3 4 6 0" fill="none" stroke="#ffd084" stroke-width="1.35" stroke-linejoin="round" stroke-linecap="round"/>
-  <g fill="#fff" font-size="12" text-anchor="middle">
-    <text x="41" y="18.5" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-weight="600">许可</text>
-    <text x="83" y="18" font-family="Arial, Helvetica, sans-serif" font-weight="bold">MIT</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="80" height="34" viewBox="0 0 80 34" role="img" aria-label="MIT 许可证">
+  <title>MIT 许可证</title>
+  <style>
+    svg { color: #09845e; }
+    rect { fill: #f8fafb; stroke: #dae2e8; }
+    text { fill: #253344; font: 600 13px "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", Arial, sans-serif; }
+    @media (prefers-color-scheme: dark) {
+      svg { color: #4adda6; }
+      rect { fill: #161d25; stroke: #333e49; }
+      text { fill: #e4ebf2; }
+    }
+  </style>
+  <rect x="2.5" y="1.5" width="75" height="31" rx="15.5"/>
+  <g transform="translate(15 7)" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M10 1.5c2.2 1.6 4.4 2.5 7 3v5c0 4.1-2.8 7.1-7 9-4.2-1.9-7-4.9-7-9v-5c2.6-.5 4.8-1.4 7-3Z" fill="currentColor" fill-opacity=".09"/>
+    <path d="m7 9.5 2.1 2.1 4-4.1"/>
   </g>
+  <text x="42" y="21.5" textLength="23" lengthAdjust="spacingAndGlyphs">MIT</text>
 </svg>
