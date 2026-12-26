@@ -19,13 +19,15 @@
   <a href="#常见问题" title="常见问题">问答</a>
 </p>
 
+<!-- 更新预览图时，将下面两个 jsDelivr 链接中的版本号替换为新图片的提交 SHA。 -->
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/preview-dark.png">
-  <img src="docs/preview.png" alt="HTML 预览。神椿市食堂把单曲循环听成了 99 碗咖喱乌冬，可不发来「单曲续碗」梗图">
+  <source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/gh/Zagadka-3906/qqmusic-chat-exporter@5e4307c3f3311d8d1980831eb20cb939dab7d8fc/docs/preview-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="https://cdn.jsdelivr.net/gh/Zagadka-3906/qqmusic-chat-exporter@5e4307c3f3311d8d1980831eb20cb939dab7d8fc/docs/preview.png">
+  <img src="docs/preview.png" alt="聊天记录预览。神椿市食堂把单曲循环听成了 99 碗咖喱乌冬，可不发来「单曲续碗」梗图。图片未显示时，可点下方链接查看原图。">
 </picture>
 
 <p align="center">
-  <sub>虚构会话 &nbsp;·&nbsp; <a href="docs/preview.png">浅色预览</a> &nbsp;·&nbsp; <a href="docs/preview-dark.png">深色预览</a> &nbsp;·&nbsp; <a href="docs/kafu-udon.png">「单曲续碗」梗图</a></sub>
+  <sub>虚构会话 &nbsp;·&nbsp; <a href="docs/preview.png">浅色原图</a> &nbsp;·&nbsp; <a href="docs/preview-dark.png">深色原图</a> &nbsp;·&nbsp; <a href="docs/kafu-udon.png">「单曲续碗」梗图</a></sub>
 </p>
 
 ## 快速开始
